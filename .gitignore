@@ -1,0 +1,11 @@
+notes/
+docs/
+.env
+__pycache__/
+*.pyc
+.venv/
+mlruns/
+data/
+.pytest_cache/
+*.egg-info/
+.DS_Store

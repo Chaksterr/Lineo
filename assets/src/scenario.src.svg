@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 340" width="900" height="340" role="img" aria-labelledby="title desc">
+  <title id="title">A team scenario with Lineo</title>
+  <desc id="desc">Three panels. 1: Hazem wants to drop a column and faces a tangle of tables. 2: Hazem asks Lineo, which follows the links in the graph. 3: in seconds Lineo shows that two models would break, so Hazem fixes them first.</desc>
+  <defs>
+    <filter id="sketch" x="-5%" y="-5%" width="110%" height="110%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.03" numOctaves="2" seed="7"/>
+      <feDisplacementMap in="SourceGraphic" scale="2.2"/>
+    </filter>
+    <style>
+      .ink { fill: none; stroke: #1F2937; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+      .thin { fill: none; stroke: #475569; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      .panel { fill: #FFFFFF; stroke: #CBD5E1; stroke-width: 2.5; }
+      .cap { font-family: 'Comic Neue', 'Comic Sans MS', 'Segoe Print', 'Chalkboard SE', sans-serif; font-size: 14px; fill: #1F2937; }
+      .capb { font-family: 'Comic Neue', 'Comic Sans MS', 'Segoe Print', 'Chalkboard SE', sans-serif; font-size: 14px; font-weight: 700; fill: #4F46E5; }
+      .mono { font-family: 'JetBrains Mono', Consolas, Menlo, monospace; font-size: 11px; fill: #1F2937; }
+      .monob { font-family: 'JetBrains Mono', Consolas, Menlo, monospace; font-size: 11px; font-weight: 700; }
+    </style>
+  </defs>
+
+  <!-- ===================== Panel 1: the tangle ===================== -->
+  <g transform="translate(15 18) rotate(-1.2 140 150)">
+    <rect class="panel" x="0" y="0" width="280" height="300" rx="6"/>
+    <g filter="url(#sketch)">
+      <!-- whiteboard full of tangled tables -->
+      <rect class="ink" x="118" y="32" width="146" height="118" rx="3"/>
+      <line class="thin" x1="128" y1="158" x2="254" y2="158"/>
+      <rect class="thin" x="132" y="46" width="26" height="16"/>
+      <rect class="thin" x="210" y="44" width="30" height="16"/>
+      <rect class="thin" x="174" y="80" width="28" height="16"/>
+      <rect class="thin" x="136" y="112" width="26" height="16"/>
+      <rect class="thin" x="222" y="114" width="28" height="16"/>
+      <path class="thin" d="M158 54 C190 40 180 100 210 52"/>
+      <path class="thin" d="M145 62 C150 100 230 70 236 114"/>
+      <path class="thin" d="M188 96 C170 130 140 90 149 112"/>
+      <path class="thin" d="M225 60 C260 90 150 140 162 120"/>
+      <path class="thin" d="M202 88 C240 100 200 140 222 122"/>
+      <text x="178" y="140" class="capb" style="fill:#E11D48">?</text>
+      <text x="246" y="80" class="capb" style="fill:#E11D48">?</text>
+      <!-- Hazem, scratching head -->
+      <circle class="ink" cx="66" cy="96" r="16"/>
+      <path class="ink" d="M66 112 V178"/>
+      <path class="ink" d="M66 178 L52 232 M66 178 L80 232"/>
+      <path class="ink" d="M66 128 L88 112 L80 92"/>
+      <path class="ink" d="M66 128 L46 160"/>
+      <!-- thought bubble -->
+      <circle class="thin" cx="88" cy="70" r="3"/>
+      <circle class="thin" cx="96" cy="58" r="5"/>
+      <ellipse class="thin" cx="96" cy="36" rx="18" ry="13"/>
+      <text x="90" y="42" class="capb" style="fill:#E11D48">?</text>
+    </g>
+    <text x="20" y="262" class="cap">Monday, 9:00. Hazem wants to drop</text>
+    <text x="20" y="282" class="cap"><tspan class="capb">stg_payments.order_id</tspan>. Is it safe?</text>
+  </g>
+
+  <!-- ===================== Panel 2: ask Lineo ===================== -->
+  <g transform="translate(310 14) rotate(0.8 140 150)">
+    <rect class="panel" x="0" y="0" width="280" height="300" rx="6"/>
+    <g filter="url(#sketch)">
+      <!-- speech bubble -->
+      <rect class="ink" x="96" y="20" width="168" height="54" rx="12"/>
+      <path class="ink" d="M112 74 L96 92 L130 74"/>
+      <!-- laptop with the lineage graph -->
+      <path class="ink" d="M118 112 L250 106 L254 190 L122 196 Z"/>
+      <path class="ink" d="M108 202 L266 194 L276 214 L104 222 Z"/>
+      <path class="thin" d="M146 158 L176 136 M146 158 L178 178 M176 136 L216 150 M178 178 L216 150"/>
+      <path d="M146 158 L178 178 L216 150" fill="none" stroke="#14B8A6" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="146" cy="158" r="7" fill="#6366F1"/>
+      <circle cx="176" cy="136" r="6" fill="#CBD5E1"/>
+      <circle cx="178" cy="178" r="7" fill="#14B8A6"/>
+      <circle cx="216" cy="150" r="7" fill="#14B8A6"/>
+      <!-- Hazem, typing -->
+      <circle class="ink" cx="58" cy="104" r="16"/>
+      <path class="ink" d="M58 120 V186"/>
+      <path class="ink" d="M58 186 L44 240 M58 186 L72 240"/>
+      <path class="ink" d="M58 136 L92 168 L116 204"/>
+      <path class="ink" d="M58 140 L84 182 L124 210"/>
+    </g>
+    <text x="110" y="42" class="mono">What breaks if I drop</text>
+    <text x="110" y="60" class="mono">stg_payments.order_id?</text>
+    <text x="20" y="262" class="cap">Hazem asks Lineo. It follows the</text>
+    <text x="20" y="282" class="cap">links in the <tspan class="capb">lineage graph</tspan>.</text>
+  </g>
+
+  <!-- ===================== Panel 3: safe change ===================== -->
+  <g transform="translate(605 18) rotate(-0.8 140 150)">
+    <rect class="panel" x="0" y="0" width="280" height="300" rx="6"/>
+    <g filter="url(#sketch)">
+      <!-- laptop with the answer -->
+      <path class="ink" d="M112 70 L262 64 L266 168 L116 174 Z"/>
+      <path class="ink" d="M102 180 L278 172 L288 194 L98 202 Z"/>
+      <!-- Hazem, celebrating -->
+      <circle class="ink" cx="56" cy="104" r="16"/>
+      <path class="ink" d="M48 102 Q56 112 64 102"/>
+      <path class="ink" d="M56 120 V186"/>
+      <path class="ink" d="M56 186 L42 240 M56 186 L70 240"/>
+      <path class="ink" d="M56 134 L30 108 L24 84"/>
+      <path class="ink" d="M56 138 L92 160 L108 186"/>
+      <!-- sparkles -->
+      <path d="M22 66 L22 56 M17 61 L27 61" stroke="#14B8A6" stroke-width="3" stroke-linecap="round"/>
+      <path d="M40 76 L40 70 M37 73 L43 73" stroke="#6366F1" stroke-width="2.5" stroke-linecap="round"/>
+    </g>
+    <text x="126" y="92" class="monob" style="fill:#E11D48">2 models break:</text>
+    <text x="126" y="112" class="mono">× customers (join)</text>
+    <text x="126" y="130" class="mono">× orders (join)</text>
+    <text x="126" y="156" class="monob" style="fill:#0D9488">» fix them first</text>
+    <text x="20" y="262" class="cap">In seconds, not hours. Hazem updates</text>
+    <text x="20" y="282" class="cap">both models first. <tspan class="capb">Nothing breaks.</tspan></text>
+  </g>
+</svg>
