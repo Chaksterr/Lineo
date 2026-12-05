@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint (pyflakes rules)
+        run: uvx ruff check --isolated --select F,E9 .
+
+      - name: Build the demo dbt project (jaffle_shop on DuckDB)
+        run: |
+          git clone --depth 1 https://github.com/dbt-labs/jaffle_shop_duckdb.git data/jaffle_shop
+          cp examples/jaffle_shop/models/* data/jaffle_shop/models/
+          cd data/jaffle_shop
+          uv run --project ../.. dbt build --profiles-dir .
+          uv run --project ../.. dbt docs generate --profiles-dir .
+
+      # No Neo4j and no Azure key here: graph tests are skipped, code tests run.
+      - name: Tests
+        run: uv run pytest -q -rs

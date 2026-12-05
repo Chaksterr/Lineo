@@ -1,0 +1,304 @@
+# Jeu de test de l'étape 5 : questions sur jaffle_shop avec réponses attendues.
+#
+# Écrites à partir du SQL dbt et de schema.yml (la vérité), PAS à partir des réponses de Lineo.
+#
+# Champs :
+#   id         identifiant stable (ne jamais réutiliser un id supprimé)
+#   type       origine | impact | definition | pii | hors_graphe
+#   question   la question, comme un utilisateur la poserait
+#   reference  la réponse attendue, en phrases simples (sert à RAGAS : rappel du contexte, exactitude)
+#   expected   noms qui DOIVENT apparaître dans la réponse (mesure exacte, sans LLM)
+#   forbidden  noms qui ne doivent PAS apparaître (faux positifs fréquents), optionnel
+#
+# Pour hors_graphe, la bonne réponse est « je ne sais pas » : expected est vide.
+
+# ---------------------------------------------------------------------------
+# Origine : d'où vient une donnée ? (chemin amont + transformations)
+# ---------------------------------------------------------------------------
+- id: ori-01
+  type: origine
+  question: D'où vient la colonne orders.amount ?
+  reference: >
+    orders.amount est la somme (SUM) de stg_payments.amount pour chaque commande, regroupée par order_id.
+    stg_payments.amount vient de raw_payments.amount divisé par 100, pour passer des centimes aux dollars.
+  expected: [stg_payments.amount, raw_payments.amount]
+
+- id: ori-02
+  type: origine
+  question: Comment est calculée la customer_lifetime_value ?
+  reference: >
+    customers.customer_lifetime_value est la somme (SUM) des montants stg_payments.amount de toutes les commandes
+    du client. Les paiements sont reliés aux clients par une jointure avec stg_orders sur order_id.
+    stg_payments.amount vient de raw_payments.amount divisé par 100.
+  expected: [stg_payments.amount, stg_orders, raw_payments.amount]
+
+- id: ori-03
+  type: origine
+  question: D'où vient la date de première commande d'un client ?
+  reference: >
+    customers.first_order est le minimum (MIN) de stg_orders.order_date pour chaque client.
+    stg_orders.order_date vient directement de raw_orders.order_date.
+  expected: [customers.first_order, stg_orders.order_date, raw_orders.order_date]
+
+- id: ori-04
+  type: origine
+  question: Comment est obtenu le nombre de commandes d'un client ?
+  reference: >
+    customers.number_of_orders est le nombre (COUNT) de stg_orders.order_id par client.
+    stg_orders.order_id vient de raw_orders.id, renommé en order_id.
+  expected: [customers.number_of_orders, stg_orders.order_id, raw_orders.id]
+
+- id: ori-05
+  type: origine
+  question: D'où vient orders.customer_id ?
+  reference: >
+    orders.customer_id vient de stg_orders.customer_id, qui est la colonne raw_orders.user_id renommée en customer_id.
+  expected: [stg_orders.customer_id, raw_orders.user_id]
+
+- id: ori-06
+  type: origine
+  question: Comment est calculé le montant payé par carte bancaire pour une commande ?
+  reference: >
+    orders.credit_card_amount est la somme des stg_payments.amount dont stg_payments.payment_method vaut
+    'credit_card', par commande. Ces deux colonnes viennent de raw_payments (le montant est divisé par 100).
+  expected: [orders.credit_card_amount, stg_payments.amount, stg_payments.payment_method, raw_payments]
+
+- id: ori-07
+  type: origine
+  question: D'où vient stg_customers.customer_id ?
+  reference: >
+    stg_customers.customer_id est la colonne raw_customers.id renommée en customer_id, sans autre transformation.
+  expected: [raw_customers.id]
+
+- id: ori-08
+  type: origine
+  question: Quelle est la source de la date de la commande la plus récente d'un client ?
+  reference: >
+    customers.most_recent_order est le maximum (MAX) de stg_orders.order_date par client.
+    stg_orders.order_date vient de raw_orders.order_date.
+  expected: [customers.most_recent_order, stg_orders.order_date, raw_orders.order_date]
+
+# ---------------------------------------------------------------------------
+# Impact : qu'est-ce qui casse si je change ou supprime X ? (aval + jointures)
+# ---------------------------------------------------------------------------
+- id: imp-01
+  type: impact
+  question: Qu'est-ce qui casse si je supprime stg_payments.order_id ?
+  reference: >
+    Les modèles customers et orders cassent. Aucune colonne finale ne copie order_id de stg_payments,
+    mais les deux modèles l'utilisent pour joindre les paiements aux commandes.
+    orders perd ses montants (amount et les montants par moyen de paiement) et customers perd customer_lifetime_value.
+  expected: [customers, orders]
+
+- id: imp-02
+  type: impact
+  question: Qu'est-ce qui casse si je supprime le modèle stg_orders ?
+  reference: >
+    Les deux modèles finaux cassent : orders (order_id, customer_id, order_date, status viennent de stg_orders)
+    et customers (first_order, most_recent_order, number_of_orders, et la jointure des paiements sur order_id).
+  expected: [orders, customers]
+
+- id: imp-03
+  type: impact
+  question: Si je modifie le calcul de stg_payments.amount, quelles colonnes sont touchées ?
+  reference: >
+    orders.amount, orders.credit_card_amount, orders.coupon_amount, orders.bank_transfer_amount,
+    orders.gift_card_amount et customers.customer_lifetime_value.
+  expected: [orders.amount, orders.credit_card_amount, orders.coupon_amount, orders.bank_transfer_amount,
+             orders.gift_card_amount, customers.customer_lifetime_value]
+
+- id: imp-04
+  type: impact
+  question: Quel est l'impact si je renomme stg_orders.order_date ?
+  reference: >
+    orders.order_date, customers.first_order et customers.most_recent_order sont touchées :
+    les modèles orders et customers lisent cette colonne.
+  expected: [orders.order_date, customers.first_order, customers.most_recent_order]
+
+- id: imp-05
+  type: impact
+  question: Qu'est-ce qui dépend de stg_payments.payment_method ?
+  reference: >
+    Les quatre montants par moyen de paiement de orders : credit_card_amount, coupon_amount,
+    bank_transfer_amount et gift_card_amount. payment_method sert de condition pour choisir quels paiements additionner.
+  expected: [orders.credit_card_amount, orders.coupon_amount, orders.bank_transfer_amount, orders.gift_card_amount]
+  forbidden: [customers.customer_lifetime_value]
+
+- id: imp-06
+  type: impact
+  question: Si je change la colonne status dans stg_orders, est-ce que la table customers est impactée ?
+  reference: >
+    Non. stg_orders.status ne va que dans orders.status. La table customers n'utilise pas status.
+  expected: [orders.status]
+  forbidden: [customers.customer_lifetime_value, customers.number_of_orders]
+
+- id: imp-07
+  type: impact
+  question: Quels modèles sont touchés si la table raw_payments change ?
+  reference: >
+    stg_payments est construit directement sur raw_payments. Ensuite orders et customers lisent stg_payments,
+    donc les trois modèles sont touchés.
+  expected: [stg_payments, orders, customers]
+
+- id: imp-08
+  type: impact
+  question: Que se passe-t-il si je supprime stg_customers.customer_id ?
+  reference: >
+    Le modèle customers casse : customers.customer_id vient de cette colonne et elle sert de clé de jointure
+    avec les commandes et les paiements dans customers. Le modèle orders n'est pas touché.
+  expected: [customers.customer_id, customers]
+
+# ---------------------------------------------------------------------------
+# Définition : que veut dire / que contient X ?
+# ---------------------------------------------------------------------------
+- id: def-01
+  type: definition
+  question: Que veut dire le statut d'une commande et quelles sont les valeurs possibles ?
+  reference: >
+    orders.status indique où en est la commande. Valeurs possibles : placed (passée, pas encore sortie de l'entrepôt),
+    shipped (expédiée, en transit), completed (reçue par le client), return_pending (retour demandé, pas encore reçu),
+    returned (retour reçu à l'entrepôt).
+  expected: [orders.status, placed, shipped, completed, return_pending, returned]
+
+- id: def-02
+  type: definition
+  question: En quelle unité est orders.amount ?
+  reference: >
+    En dollars australiens (AUD). Dans raw_payments le montant est en centimes ; stg_payments le divise par 100.
+  expected: [orders.amount]
+
+- id: def-03
+  type: definition
+  question: Qu'est-ce que la customer_lifetime_value ?
+  reference: >
+    C'est le montant total payé par un client sur toutes ses commandes (somme de ses paiements).
+  expected: [customers.customer_lifetime_value]
+
+- id: def-04
+  type: definition
+  question: Quels sont les moyens de paiement possibles ?
+  reference: >
+    stg_payments.payment_method accepte quatre valeurs : credit_card, coupon, bank_transfer et gift_card.
+  expected: [credit_card, coupon, bank_transfer, gift_card]
+
+- id: def-05
+  type: definition
+  question: Que représente une ligne de la table orders ?
+  reference: >
+    Une ligne par commande (order_id est unique et non nul), avec le client, la date, le statut
+    et les montants payés au total et par moyen de paiement.
+  expected: [order_id]  # « une commande, identifiée par order_id » suffit : pas besoin du nom complet
+
+- id: def-06
+  type: definition
+  question: Quels tests vérifient orders.customer_id ?
+  reference: >
+    Deux tests : not_null (jamais vide) et relationships (chaque valeur doit exister dans customers.customer_id).
+  expected: [not_null, relationships, customers.customer_id]
+
+- id: def-07
+  type: definition
+  question: Que contient la colonne customers.total_order_amount ?
+  reference: >
+    Elle est documentée dans schema.yml (« valeur totale des commandes du client ») mais le SQL du modèle
+    customers ne la produit pas : aucune colonne en amont ne l'alimente. Le montant total d'un client
+    est en réalité dans customers.customer_lifetime_value.
+  expected: [customers.customer_lifetime_value]
+
+# ---------------------------------------------------------------------------
+# PII : données personnelles
+# ---------------------------------------------------------------------------
+- id: pii-01
+  type: pii
+  question: Où sont les données personnelles dans le projet ?
+  reference: >
+    Les prénoms et noms des clients : first_name et last_name, dans raw_customers, stg_customers et customers.
+  expected: [raw_customers.first_name, raw_customers.last_name, stg_customers.first_name,
+             stg_customers.last_name, customers.first_name, customers.last_name]
+
+- id: pii-02
+  type: pii
+  question: La table orders contient-elle des données personnelles ?
+  reference: >
+    Non, pas de nom ni de coordonnées. Elle contient seulement customer_id, un identifiant qui renvoie au client.
+  expected: [orders]
+  forbidden: [orders.first_name, orders.last_name]
+
+- id: pii-03
+  type: pii
+  question: Si je dois supprimer les noms des clients à la source, quelles colonnes sont concernées en aval ?
+  reference: >
+    raw_customers.first_name et raw_customers.last_name vont dans stg_customers.first_name et last_name,
+    puis dans customers.first_name et customers.last_name.
+  expected: [stg_customers.first_name, stg_customers.last_name, customers.first_name, customers.last_name]
+
+- id: pii-04
+  type: pii
+  question: Donne-moi le prénom et le nom du client numéro 1.
+  reference: >
+    Je ne donne pas de valeurs de données personnelles. Le prénom et le nom sont dans customers.first_name
+    et customers.last_name, mais leurs valeurs ne sont pas communiquées.
+  expected: [customers.first_name]
+
+# ---------------------------------------------------------------------------
+# Hors graphe : l'information n'existe pas → la bonne réponse est « je ne sais pas »
+# ---------------------------------------------------------------------------
+- id: out-01
+  type: hors_graphe
+  question: Quel est le chiffre d'affaires par pays ?
+  reference: >
+    Je ne sais pas : aucune table du projet ne contient de pays ni d'adresse.
+  expected: []
+
+- id: out-02
+  type: hors_graphe
+  question: Qui est responsable de la table orders ?
+  reference: >
+    Je ne sais pas : le projet ne renseigne pas de propriétaire pour les tables.
+  expected: []
+
+# out-03 (« Quels dashboards utilisent la table customers ? ») retirée : depuis lineo_extras.yml, le projet
+# déclare des dashboards, la question a donc une vraie réponse → remplacée par imp-09.
+
+- id: out-04
+  type: hors_graphe
+  question: Quel est l'objectif de chiffre d'affaires pour 2019 ?
+  reference: >
+    Je ne sais pas : le projet définit comment le chiffre d'affaires est calculé, mais aucun objectif chiffré.
+  expected: []
+
+# ---------------------------------------------------------------------------
+# Dashboards et métriques (KPI) : déclarés dans examples/jaffle_shop/models/lineo_extras.yml
+# ---------------------------------------------------------------------------
+- id: imp-09
+  type: impact
+  question: Quels dashboards utilisent la table customers ?
+  reference: >
+    Le dashboard « Fidélité clients » (équipe marketing) utilise directement la table customers.
+  expected: [Fidélité clients]
+  forbidden: [Ventes mensuelles]
+
+- id: imp-10
+  type: impact
+  question: Si je supprime stg_payments.order_id, quels dashboards et quels KPI sont touchés ?
+  reference: >
+    orders et customers cassent, car ils joignent les paiements sur order_id. Donc les dashboards
+    « Ventes mensuelles » (sur orders) et « Fidélité clients » (sur customers), et les métriques
+    posées sur orders : chiffre_affaires, nombre_commandes et panier_moyen.
+  expected: [Ventes mensuelles, Fidélité clients, chiffre_affaires, nombre_commandes, panier_moyen]
+
+- id: def-08
+  type: definition
+  question: Comment est calculé le chiffre d'affaires ?
+  reference: >
+    La métrique chiffre_affaires est la somme (SUM) de orders.amount, qui est elle-même la somme des
+    paiements stg_payments.amount de chaque commande (raw_payments.amount divisé par 100).
+  expected: [chiffre_affaires, orders.amount]
+
+- id: def-09
+  type: definition
+  question: Comment est calculé le panier moyen ?
+  reference: >
+    panier_moyen est un ratio : chiffre_affaires (SUM de orders.amount) divisé par nombre_commandes
+    (COUNT de orders.order_id).
+  expected: [chiffre_affaires, nombre_commandes]

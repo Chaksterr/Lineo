@@ -22,13 +22,15 @@ CONSTRAINTS = [
     "CREATE CONSTRAINT column_id IF NOT EXISTS FOR (n:Column) REQUIRE n.id IS UNIQUE",
     "CREATE CONSTRAINT test_id IF NOT EXISTS FOR (n:Test) REQUIRE n.id IS UNIQUE",
     "CREATE CONSTRAINT dashboard_id IF NOT EXISTS FOR (n:Dashboard) REQUIRE n.id IS UNIQUE",
+    "CREATE CONSTRAINT metric_id IF NOT EXISTS FOR (n:Metric) REQUIRE n.id IS UNIQUE",
 ]
 
 MERGE_TABLES = """
 UNWIND $rows AS row
 MERGE (t:Table {id: row.id})
 SET t.name = row.name, t.kind = row.kind, t.description = row.description,
-    t.sql = row.sql, t.path = row.path, t.materialized = row.materialized
+    t.sql = row.sql, t.path = row.path, t.materialized = row.materialized,
+    t.grain = row.grain, t.grain_source = row.grain_source, t.relation = row.relation
 """
 
 MERGE_COLUMNS = """
@@ -44,7 +46,7 @@ MERGE (t)-[:HAS_COLUMN]->(c)
 MERGE_TESTS = """
 UNWIND $rows AS row
 MERGE (x:Test {id: row.id})
-SET x.name = row.name, x.test_type = row.test_type
+SET x.name = row.name, x.test_type = row.test_type, x.detail = row.detail
 WITH x, row
 // Un test vise une colonne si on la connaît, sinon toute la table.
 OPTIONAL MATCH (c:Column {id: row.column_id})
@@ -57,13 +59,25 @@ MERGE (target)-[:TESTED_BY]->(x)
 MERGE_DASHBOARDS = """
 UNWIND $rows AS row
 MERGE (d:Dashboard {id: row.id})
-SET d.name = row.name, d.kind = row.kind, d.description = row.description, d.url = row.url
+SET d.name = row.name, d.kind = row.kind, d.description = row.description, d.url = row.url,
+    d.owner = row.owner
+"""
+
+MERGE_METRICS = """
+UNWIND $rows AS row
+MERGE (m:Metric {id: row.id})
+SET m.name = row.name, m.label = row.label, m.description = row.description,
+    m.type = row.type, m.formula = row.formula
+WITH m, row
+UNWIND row.column_ids AS col_id
+MATCH (c:Column {id: col_id})
+MERGE (c)-[:COMPUTES]->(m)
 """
 
 MERGE_FEEDS = """
 UNWIND $rows AS row
-MATCH (parent:Table {id: row.parent})
-MATCH (child {id: row.child}) WHERE child:Table OR child:Dashboard
+MATCH (parent {id: row.parent}) WHERE parent:Table OR parent:Metric
+MATCH (child {id: row.child}) WHERE child:Table OR child:Dashboard OR child:Metric
 MERGE (parent)-[:FEEDS]->(child)
 """
 
@@ -128,6 +142,7 @@ def write_project(
     driver.execute_query(MERGE_TABLES, rows=[asdict(t) for t in project.tables])
     driver.execute_query(MERGE_DASHBOARDS, rows=[asdict(d) for d in project.dashboards])
     driver.execute_query(MERGE_COLUMNS, rows=[asdict(c) for c in project.columns])
+    driver.execute_query(MERGE_METRICS, rows=[asdict(m) for m in project.metrics])
     driver.execute_query(MERGE_TESTS, rows=[asdict(t) for t in project.tests])
     driver.execute_query(MERGE_FEEDS, rows=[{"parent": p, "child": c} for p, c in project.feeds])
     driver.execute_query(MERGE_REFERENCES, rows=[{"src": s, "dst": d} for s, d in project.references])
@@ -147,13 +162,14 @@ def count_graph(driver: Driver) -> dict[str, int]:
         CALL () { MATCH (n:Column) RETURN count(n) AS columns }
         CALL () { MATCH (n:Test) RETURN count(n) AS tests }
         CALL () { MATCH (n:Dashboard) RETURN count(n) AS dashboards }
+        CALL () { MATCH (n:Metric) RETURN count(n) AS metrics }
         CALL () { MATCH ()-[r:FEEDS]->() RETURN count(r) AS feeds }
         CALL () { MATCH (n:Column {is_primary_key: true}) RETURN count(n) AS primary_keys }
         CALL () { MATCH ()-[r:REFERENCES]->() RETURN count(r) AS foreign_keys }
         CALL () { MATCH ()-[r:FLOWS_TO]->() RETURN count(r) AS column_flows }
         CALL () { MATCH ()-[r:JOINS_ON]->() RETURN count(r) AS joins_on }
         CALL () { MATCH ()-[r:FILTERS]->() RETURN count(r) AS filters }
-        RETURN tables, columns, tests, dashboards, feeds, primary_keys, foreign_keys,
+        RETURN tables, columns, tests, dashboards, metrics, feeds, primary_keys, foreign_keys,
                column_flows, joins_on, filters
         """
     )

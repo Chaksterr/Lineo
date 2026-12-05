@@ -13,14 +13,14 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
+from dotenv import load_dotenv
 from neo4j import Driver
 
 from enrichment.llm import LLM
-from graphrag.retriever import _name_hits, _rerank_with_neighbors, _vector_hits
+from graphrag.retriever import _column_kpis, _name_hits, _rerank_with_neighbors, _vector_hits
 from ingestion.neo4j_writer import get_driver
 from mcp_server.sql_guard import run_safe_sql
 
-ROOT = Path(__file__).resolve().parent.parent
 MAX_DEPTH = 10
 
 
@@ -51,6 +51,7 @@ def resolve(name: str) -> dict:
         .execute_query(
             """MATCH (n) WHERE (n:Table AND toLower(n.name) = $k)
                         OR (n:Column AND toLower(n.table + '.' + n.name) = $k)
+                        OR (n:Metric AND (toLower(n.name) = $k OR toLower(n.label) = $k))
            RETURN n.id AS id, labels(n)[0] AS label, coalesce(n.table + '.', '') + n.name AS name""",
             k=key,
         )
@@ -76,7 +77,7 @@ def resolve(name: str) -> dict:
             r["name"]
             for r in driver()
             .execute_query(
-                """MATCH (n) WHERE n:Table OR n:Column
+                """MATCH (n) WHERE n:Table OR n:Column OR n:Metric
                RETURN coalesce(n.table + '.', '') + n.name AS name"""
             )
             .records
@@ -184,6 +185,8 @@ def get_lineage(name: str, direction: str = "upstream") -> dict:
     if direction not in {"upstream", "downstream", "both"}:
         raise ToolError("direction doit valoir 'upstream', 'downstream' ou 'both'.")
     node = resolve(name)
+    if node["label"] == "Metric":
+        return {"node": node["name"], "type": "metric", "direction": direction, **_metric_card(node["id"])}
     out: dict = {"node": node["name"], "type": node["label"].lower(), "direction": direction}
     for d in ("upstream", "downstream"):
         if direction in (d, "both"):
@@ -203,6 +206,7 @@ def impact_analysis(name: str) -> dict:
         downstream = _table_neighbors(node["id"], upstream=False)
         models = [x for x in downstream if x["type"] == "table"]
         dashboards = [x for x in downstream if x["type"] == "dashboard"]
+        metrics = [x["name"] for x in downstream if x["type"] == "metric"]
         pii = (
             driver()
             .execute_query(
@@ -217,11 +221,21 @@ def impact_analysis(name: str) -> dict:
             "type": "table",
             "summary": (
                 f"Supprimer ou modifier {node['name']} casse {len(models)} modèle(s)"
-                f" et {len(dashboards)} dashboard(s)."
+                f", {len(dashboards)} dashboard(s) et {len(metrics)} métrique(s)."
             ),
             "broken_models": models,
             "broken_dashboards": dashboards,
+            "broken_metrics": metrics,
             "pii_columns_in_impacted_models": [r["col"] for r in pii],
+        }
+
+    if node["label"] == "Metric":
+        card = _metric_card(node["id"])
+        return {
+            "node": node["name"],
+            "type": "metric",
+            "summary": f"Modifier {node['name']} change {len(card['used_by_metrics'])} autre(s) métrique(s).",
+            "broken_metrics": card["used_by_metrics"],
         }
 
     rec = (
@@ -253,6 +267,7 @@ def impact_analysis(name: str) -> dict:
 
     columns = sorted(rec["columns"], key=lambda x: x["column"])
     usages = sorted(rec["usages"], key=lambda x: (x["model"], x["via"]))
+    kpi = _column_kpis(driver(), node["id"])
     models = sorted({c["column"].split(".")[0] for c in columns} | {u["model"] for u in usages})
     return {
         "node": node["name"],
@@ -266,14 +281,48 @@ def impact_analysis(name: str) -> dict:
         "used_in_joins_or_filters": usages,
         "failing_tests": sorted(rec["tests"]),
         "foreign_keys_pointing_here": sorted(rec["foreign_keys"]),
+        "broken_metrics": sorted(m.split(" = ")[0] for m in kpi["metrics"]),
+        "broken_dashboards": sorted(kpi["dashboards"]),
     }
 
 
 # ---------------------------------------------------------------------------
 # 4. explain_column (accepte aussi une table)
 # ---------------------------------------------------------------------------
+def _metric_card(metric_id: str) -> dict:
+    """Formule d'une métrique, ce qu'elle lit (tables, colonnes, autres métriques) et qui l'utilise."""
+    rec = (
+        driver()
+        .execute_query(
+            f"""MATCH (m:Metric {{id: $id}})
+            OPTIONAL MATCH (src)-[:FEEDS*1..{MAX_DEPTH}]->(m)
+            WITH m, collect(DISTINCT CASE WHEN src:Table THEN src.name END) AS tables,
+                    collect(DISTINCT CASE WHEN src:Metric THEN src.name + ' = ' + src.formula END) AS inputs
+            OPTIONAL MATCH (m)<-[:FEEDS*0..{MAX_DEPTH}]-(:Metric)<-[:COMPUTES]-(c:Column)
+            WITH m, tables, inputs, collect(DISTINCT c.table + '.' + c.name) AS columns
+            OPTIONAL MATCH (m)-[:FEEDS*1..{MAX_DEPTH}]->(user:Metric)
+            RETURN m, tables, inputs, columns, collect(DISTINCT user.name) AS users""",
+            id=metric_id,
+        )
+        .records[0]
+    )
+    m = rec["m"]
+    return {
+        "label": m.get("label"),
+        "metric_type": m.get("type"),
+        "formula": m.get("formula"),
+        "description": m.get("description") or None,
+        "built_from_metrics": sorted(rec["inputs"]) or None,
+        "tables": sorted(rec["tables"]),
+        "columns": sorted(rec["columns"]),
+        "used_by_metrics": sorted(rec["users"]),
+    }
+
+
 def explain_column(name: str) -> dict:
     node = resolve(name)
+    if node["label"] == "Metric":
+        return {"node": node["name"], "type": "metric", **_metric_card(node["id"])}
     if node["label"] == "Table":
         rec = (
             driver()
@@ -296,6 +345,7 @@ def explain_column(name: str) -> dict:
             "description": t.get("description") or None,
             "ai_description": t.get("ai_description"),
             "tags": t.get("tags"),
+            "grain": t.get("grain") or None,  # une ligne = une valeur de ces colonnes
             "columns": rec["columns"],
         }
 
@@ -306,7 +356,7 @@ def explain_column(name: str) -> dict:
            OPTIONAL MATCH (c)-[:TESTED_BY]->(x:Test)
            OPTIONAL MATCH (c)-[:REFERENCES]->(pk:Column)
            OPTIONAL MATCH (fk:Column)-[:REFERENCES]->(c)
-           RETURN c, t.name AS table, collect(DISTINCT x.test_type) AS tests,
+           RETURN c, t.name AS table, collect(DISTINCT x.test_type + CASE WHEN coalesce(x.detail, '') = '' THEN '' ELSE ' (' + x.detail + ')' END) AS tests,
                   collect(DISTINCT pk.table + '.' + pk.name) AS references,
                   collect(DISTINCT fk.table + '.' + fk.name) AS referenced_by""",
             id=node["id"],
@@ -392,11 +442,19 @@ def _pii_columns() -> set[tuple[str, str]]:
     return {
         (r["t"].lower(), r["c"].lower())
         for r in driver()
-        .execute_query("MATCH (c:Column {pii: true}) RETURN c.table AS t, c.name AS c")
+        # nom PHYSIQUE de la table : c'est lui qu'on trouve dans le SQL envoyé à l'entrepôt
+        .execute_query("MATCH (t:Table)-[:HAS_COLUMN]->(c:Column {pii: true}) "
+                       "RETURN coalesce(t.relation, t.name) AS t, c.name AS c")
         .records
     }
 
 
 def run_sql(query: str, limit: int = 100) -> dict:
-    db_path = Path(os.environ.get("DUCKDB_PATH", ROOT / "data/jaffle_shop/jaffle_shop.duckdb"))
+    load_dotenv()
+    if not os.environ.get("DUCKDB_PATH"):
+        raise ToolError(
+            "run_sql n'est pas configuré : mettre DUCKDB_PATH=/chemin/entrepot.duckdb dans .env "
+            "(seul DuckDB est pris en charge pour l'instant)."
+        )
+    db_path = Path(os.environ["DUCKDB_PATH"])
     return run_safe_sql(query, db_path=db_path, pii_columns=_pii_columns(), limit=limit)

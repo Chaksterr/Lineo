@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lineo</title>
+  <link rel="icon" href="/assets/lineo-logo.svg">
+  <script>
+    // thème choisi avant le premier rendu (pas de flash) : choix enregistré, sinon celui du système
+    document.documentElement.dataset.theme = localStorage.getItem("lineo-theme")
+      || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  </script>
+  <link rel="stylesheet" href="/static/style.css?v=12">
+</head>
+<body>
+<header class="top">
+  <div class="left">
+    <a class="brand" href="/"><img src="/assets/lineo-logo.svg" alt="" width="26" height="26"> Lineo</a>
+    <span class="slogan" data-i18n-html="slogan"></span>
+  </div>
+  <div class="top-right">
+    <button id="btn-projects" class="btn small project-btn"></button>
+    <button id="btn-map" class="btn small ghost" data-i18n="fullMap"></button>
+    <button id="theme" class="theme" type="button">
+      <svg class="moon" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>
+      <svg class="sun" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></g></svg>
+    </button>
+    <span id="status" class="status"></span>
+  </div>
+</header>
+
+<main class="copilot">
+  <section class="chat">
+    <div id="messages" class="messages">
+      <div id="welcome" class="welcome">
+        <img src="/assets/lineo-logo.svg" alt="" width="48" height="48">
+        <h1 data-i18n="welcomeTitle"></h1>
+        <p class="lead" data-i18n-html="welcomeLead"></p>
+        <div id="empty" class="empty" hidden>
+          <b data-i18n="emptyTitle"></b>
+          <span data-i18n-html="emptySub"></span>
+          <div class="empty-actions">
+            <button id="btn-choose-empty" class="btn primary" data-i18n="chooseProject"></button>
+            <button id="btn-import-empty" class="btn" data-i18n="importBtn"></button>
+          </div>
+        </div>
+        <p id="project" class="project"></p>
+        <div id="stats" class="stats"></div>
+        <p class="examples-title" data-i18n="tryAsking"></p>
+        <div id="examples" class="examples"></div>
+      </div>
+    </div>
+    <form id="ask-form" class="composer">
+      <textarea id="ask-input" rows="1" required></textarea>
+      <button class="send" type="submit" aria-label="Send">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </form>
+    <p class="disclaimer" data-i18n="disclaimer"></p>
+  </section>
+
+  <aside id="artifact" class="artifact" hidden>
+    <div class="artifact-head">
+      <div>
+        <span id="art-kind" class="kind"></span>
+        <h2 id="art-title"></h2>
+      </div>
+      <button id="art-close" class="icon" aria-label="Close">✕</button>
+    </div>
+    <p id="art-explain" class="explain"></p>
+    <div id="art-legend" class="legend"></div>
+    <div class="canvas"><svg id="diagram" role="img"></svg></div>
+    <div id="art-extra"></div>
+    <div id="art-node" class="node-card" hidden></div>
+  </aside>
+</main>
+
+<dialog id="projects" class="import">
+  <div class="artifact-head">
+    <h2 data-i18n="projectsTitle"></h2>
+    <button type="button" class="icon" id="projects-close" aria-label="Close">✕</button>
+  </div>
+  <p class="explain" data-i18n="projectsSub"></p>
+  <ul id="project-list" class="project-list"></ul>
+  <label class="check small-check"><input id="load-enrich" type="checkbox" checked><span data-i18n="loadEnrich"></span></label>
+  <div id="projects-progress" class="progress" hidden></div>
+  <div class="import-actions">
+    <button type="button" class="btn" id="btn-import-new" data-i18n="importNew"></button>
+  </div>
+</dialog>
+
+<dialog id="import" class="import">
+  <form id="import-form" method="dialog">
+    <div class="artifact-head">
+      <h2 data-i18n="importTitle"></h2>
+      <button type="button" class="icon" id="import-close" aria-label="Close">✕</button>
+    </div>
+    <ol class="import-steps">
+      <li data-i18n-html="importStep1"></li>
+      <li data-i18n-html="importStep2"></li>
+    </ol>
+    <label id="drop" class="drop">
+      <input id="import-files" type="file" accept=".json,application/json" multiple hidden>
+      <b data-i18n="dropTitle"></b>
+      <span data-i18n="dropSub"></span>
+      <span id="file-list" class="file-list"></span>
+    </label>
+    <div class="import-options">
+      <label><span data-i18n="dialectLabel"></span>
+        <select id="import-dialect">
+          <option value="auto" data-i18n="dialectAuto"></option>
+          <option>snowflake</option><option>bigquery</option><option>postgres</option><option>redshift</option>
+          <option>databricks</option><option>duckdb</option><option>spark</option><option>trino</option>
+          <option>athena</option><option>tsql</option><option>clickhouse</option><option>oracle</option><option>mysql</option>
+        </select>
+      </label>
+      <label class="check"><input id="import-enrich" type="checkbox" checked>
+        <span><b data-i18n="enrichLabel"></b><small data-i18n="enrichSub"></small></span></label>
+    </div>
+    <p class="warn-line" data-i18n="replaceWarn"></p>
+    <div id="import-progress" class="progress" hidden></div>
+    <div class="import-actions">
+      <button type="button" class="btn" id="import-cancel" data-i18n="cancel"></button>
+      <button type="submit" class="btn primary" id="import-go" data-i18n="importGo" disabled></button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/static/app.js?v=12"></script>
+</body>
+</html>

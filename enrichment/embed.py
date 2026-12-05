@@ -21,6 +21,10 @@ def _table_text(t) -> str:
         parts.append("Tags: " + ", ".join(sorted(t["tags"])))
     if t["columns"]:
         parts.append("Colonnes: " + ", ".join(sorted(t["columns"])))  # ordre stable (erreur 009)
+    if t["metrics"]:
+        parts.append("Métriques (KPI): " + ", ".join(sorted(t["metrics"])))
+    if t["dashboards"]:
+        parts.append("Dashboards: " + ", ".join(sorted(t["dashboards"])))
     return ". ".join(parts)
 
 
@@ -36,9 +40,15 @@ def _column_text(c) -> str:
 
 def embed_all(driver: Driver, llm: LLM) -> dict[str, int]:
     tables = driver.execute_query(
-        """MATCH (t:Table) OPTIONAL MATCH (t)-[:HAS_COLUMN]->(c:Column)
+        """MATCH (t:Table)
+           OPTIONAL MATCH (t)-[:HAS_COLUMN]->(c:Column)
+           WITH t, collect(c.name) AS columns
+           OPTIONAL MATCH (t)-[:FEEDS]->(m:Metric)
+           WITH t, columns, collect(m.label + ' = ' + m.formula) AS metrics
+           OPTIONAL MATCH (t)-[:FEEDS]->(d:Dashboard)
            RETURN t.id AS id, t.name AS name, t.kind AS kind, t.description AS description,
-                  t.ai_description AS ai_description, t.tags AS tags, collect(c.name) AS columns"""
+                  t.ai_description AS ai_description, t.tags AS tags, columns, metrics,
+                  collect(d.name) AS dashboards"""
     ).records
     columns = driver.execute_query(
         """MATCH (c:Column)

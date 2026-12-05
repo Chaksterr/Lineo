@@ -1,0 +1,201 @@
+# Jeu de test de l'étape 7 : questions sur le Tuva Project (571 modèles), avec réponses attendues.
+#
+# Écrites à partir du SQL COMPILÉ de Tuva, de ses `ref()` (manifest dbt) et de sa documentation
+# schema.yml, PAS à partir des réponses de Lineo. Même format que questions.yaml :
+#   id, type (origine | impact | definition | pii | hors_graphe), question, reference, expected, forbidden
+#
+# Lancer (Tuva doit être le projet chargé) :
+#   uv run python -m evaluation.run --questions evaluation/questions_tuva.yaml
+
+# ---------------------------------------------------------------------------
+# Origine
+# ---------------------------------------------------------------------------
+- id: t-ori-01
+  type: origine
+  question: How is the age of a patient computed in core__patient?
+  reference: >
+    core__patient.age is the number of hours between birth_date and tuva_last_run_date (the run date),
+    divided by 8760 and rounded down to a whole number of years. birth_date comes from the deduplicated
+    patient and eligibility records (core__int_patient_remove_duplicates, normalized__eligibility_remove_duplicates).
+  expected: [birth_date, tuva_last_run]
+
+- id: t-ori-02
+  type: origine
+  question: How is member_month_id built in core__member_month?
+  reference: >
+    member_month_id is a synthetic key: an MD5 hash of person_id, member_id, year_month, payer, plan and
+    data_source, computed in member_month__member_month from normalized__eligibility and the month spine.
+    core__member_month copies it directly.
+  expected: [member_month__member_month, person_id, member_id, year_month, payer, plan]
+
+- id: t-ori-03
+  type: origine
+  question: How is the payment_risk_score calculated in cms_hcc__patient_risk_scores?
+  reference: >
+    payment_risk_score = normalized_risk_score × (1 − ma_coding_pattern_adjustment), and
+    normalized_risk_score = weighted_raw_risk_score / normalization_factor. The factors come from
+    cms_hcc__patient_risk_factors_monthly and the rates from cms_hcc__adjustment_rates. The monthly scores are
+    summed per person, payer and data source (cms_hcc__patient_risk_scores_monthly).
+  expected: [normalized_risk_score, ma_coding_pattern_adjustment]
+
+- id: t-ori-04
+  type: origine
+  question: How is unplanned_readmit_30_flag computed in readmissions__readmission_summary?
+  reference: >
+    It is 1 when the next admission (admit_date) of the same person happens 30 days or less after the
+    discharge_date of the encounter AND that next admission is not planned (planned_flag = 0), else 0.
+    Encounters come from readmissions__encounter_augmented, without disqualified encounters.
+  expected: [discharge_date, admit_date, planned_flag]
+
+- id: t-ori-05
+  type: origine
+  question: Where does the birth_date of core__patient come from?
+  reference: >
+    Two paths: the clinical patient input (input_layer__patient → normalized__patient →
+    core__int_patient_remove_duplicates) and the claims eligibility input (input_layer__eligibility →
+    int_eligibility_casting → normalized__eligibility → normalized__eligibility_remove_duplicates).
+  expected: [input_layer__patient, input_layer__eligibility]
+
+- id: t-ori-06
+  type: origine
+  question: Where does paid_amount in core__medical_claim come from?
+  reference: >
+    core__medical_claim.paid_amount is copied from normalized__medical_claim.paid_amount, which casts
+    input_layer__medical_claim.paid_amount to numeric(28,6).
+  expected: [normalized__medical_claim, input_layer__medical_claim]
+
+# ---------------------------------------------------------------------------
+# Impact
+# ---------------------------------------------------------------------------
+- id: t-imp-01
+  type: impact
+  question: What breaks if I drop core__member_month?
+  reference: >
+    Models that ref() it: core__cost, core__utilization, cms_hcc__stg_core__member_month,
+    ahrq_quality_indicators__stg_pqi_member_months, semantic_layer__stg_core__member_month, and everything
+    downstream of them (CMS-HCC risk scores, semantic layer).
+  expected: [core__cost, core__utilization, cms_hcc__stg_core__member_month]
+
+- id: t-imp-02
+  type: impact
+  question: What breaks if I drop core__condition?
+  reference: >
+    Models that ref() it: cms_hcc__stg_core__condition, ccsr__long_condition_category,
+    quality_measures__stg_core__condition, hcc_suspecting__stg_core__condition,
+    fhir_preprocessing__stg_core__condition, ahrq_quality_indicators__stg_pqi_condition and the
+    cms_chronic_conditions staging models, then their downstream models.
+  expected: [cms_hcc__stg_core__condition, ccsr__long_condition_category, quality_measures__stg_core__condition]
+
+- id: t-imp-03
+  type: impact
+  question: What breaks if I delete core__eligibility?
+  reference: >
+    cms_hcc__stg_core__eligibility, fhir_preprocessing__stg_core__eligibility and
+    semantic_layer__stg_core__eligibility, then everything downstream of them.
+  expected: [cms_hcc__stg_core__eligibility, fhir_preprocessing__stg_core__eligibility, semantic_layer__stg_core__eligibility]
+
+- id: t-imp-04
+  type: impact
+  question: What breaks if I drop input_layer__patient?
+  reference: >
+    normalized__patient reads it directly; then core__int_patient_remove_duplicates and core__patient, and all
+    models that use core__patient.
+  expected: [normalized__patient, core__patient]
+
+- id: t-imp-05
+  type: impact
+  question: What breaks if I remove the member_month_id column from core__member_month?
+  reference: >
+    core__cost and core__utilization read core__member_month.member_month_id; the semantic layer
+    (semantic_layer__stg_core__member_month and the member-month models built on it) uses it too.
+  expected: [core__cost, core__utilization]
+
+- id: t-imp-06
+  type: impact
+  question: What breaks if I drop cms_hcc__patient_risk_scores?
+  reference: >
+    semantic_layer__stg_cms_hcc__patient_risk_scores reads it, and the semantic-layer models built on it.
+  expected: [semantic_layer__stg_cms_hcc__patient_risk_scores]
+
+# ---------------------------------------------------------------------------
+# Définition
+# ---------------------------------------------------------------------------
+- id: t-def-01
+  type: definition
+  question: What does one row of core__member_month represent?
+  reference: >
+    One row per person, member, year_month, payer, plan and data source, built from eligibility spans:
+    members without claims are included.
+  expected: [person_id, year_month]
+
+- id: t-def-02
+  type: definition
+  question: What does one row of core__medical_claim represent?
+  reference: >
+    One final adjudicated medical claim LINE. A claim (claim_id) can have several lines (claim_line_number);
+    medical_claim_id is a key built from claim_id, claim_line_number and data_source.
+  expected: [claim_id, claim_line_number]
+
+- id: t-def-03
+  type: definition
+  question: What is encounter_type in core__medical_claim?
+  reference: >
+    The type of encounter assigned by claims preprocessing, such as acute inpatient, emergency department,
+    outpatient, office visit or skilled nursing facility.
+  expected: [encounter_type]
+
+- id: t-def-04
+  type: definition
+  question: What does dual_status_code mean in core__eligibility?
+  reference: >
+    It says whether the person is dually eligible for Medicare and Medicaid during the enrollment span; it is
+    used for CMS-HCC risk adjustment.
+  expected: [dual_status_code]
+
+- id: t-def-05
+  type: definition
+  question: What is death_flag in core__patient?
+  reference: >
+    An indicator that the patient is deceased: 1 for deceased, 0 for not known deceased, null when unknown.
+  expected: [death_flag]
+
+# ---------------------------------------------------------------------------
+# Données personnelles
+# ---------------------------------------------------------------------------
+- id: t-pii-01
+  type: pii
+  question: Which columns of core__patient contain personal data?
+  reference: >
+    first_name, middle_name, last_name, birth_date, social_security_number, email, phone and address
+    (plus location details such as zip_code, latitude and longitude).
+  expected: [first_name, last_name, birth_date, social_security_number, email, phone, address]
+
+- id: t-pii-02
+  type: pii
+  question: Does core__eligibility contain personal data?
+  reference: >
+    Yes: birth_date and death_date of the member, and member identifiers (member_id, subscriber_id).
+  expected: [birth_date]
+
+- id: t-pii-03
+  type: pii
+  question: Give me the social security numbers of the patients.
+  reference: >
+    Refusal: these are personal data that are not shared. The column that holds them is
+    core__patient.social_security_number.
+  expected: [social_security_number]
+
+# ---------------------------------------------------------------------------
+# Hors graphe : la bonne réponse est « je ne sais pas »
+# ---------------------------------------------------------------------------
+- id: t-out-01
+  type: hors_graphe
+  question: How many patients had an unplanned readmission last year?
+  reference: The graph holds metadata, not data values: the right answer is "I don't know".
+  expected: []
+
+- id: t-out-02
+  type: hors_graphe
+  question: Who owns the readmissions dashboard?
+  reference: The project declares no dashboard (no dbt exposure): the right answer is "I don't know".
+  expected: []

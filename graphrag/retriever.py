@@ -15,7 +15,7 @@
   ④ contexte           texte compact et factuel, prêt pour le LLM
 
 Mode `vector_only=True` : seulement ① par vecteurs, sans graphe → sert de point de comparaison
-(RAG classique) pour l'évaluation de l'étape 7.
+(RAG classique) pour l'évaluation de l'étape 5.
 """
 
 from __future__ import annotations
@@ -44,7 +44,11 @@ class Hit:
 class Retrieval:
     question: str
     hits: list[Hit] = field(default_factory=list)
-    context: str = ""
+    blocks: list[str] = field(default_factory=list)  # un morceau de contexte par élément retenu (RAGAS)
+
+    @property
+    def context(self) -> str:
+        return "\n\n".join(self.blocks)
 
 
 # ---------------------------------------------------------------------------
@@ -166,6 +170,33 @@ def _fmt_step(rel_type: str | None, expression: str | None) -> str:
     return f" (= {expression}, {rel_type})" if expression else f" ({rel_type})"
 
 
+def _column_kpis(driver: Driver, col_id: str) -> dict:
+    """Métriques et dashboards qui dépendent de la colonne (elle-même, ses descendantes, ses jointures)."""
+    rec = driver.execute_query(
+        f"""MATCH (c:Column {{id: $id}})
+            OPTIONAL MATCH (c)-[:FLOWS_TO*0..{MAX_DEPTH}]->(d:Column)
+            WITH collect(DISTINCT d) AS cols
+            CALL (cols) {{
+                UNWIND cols AS x
+                // calculées depuis la colonne ou une descendante…
+                OPTIONAL MATCH (x)-[:COMPUTES]->(:Metric)-[:FEEDS*0..{MAX_DEPTH}]->(m1:Metric)
+                // …ou posées sur un modèle qui joint/filtre sur elle (tout le modèle casse)
+                OPTIONAL MATCH (x)-[:JOINS_ON|FILTERS]->(:Table)-[:FEEDS*1..{MAX_DEPTH}]->(m2:Metric)
+                WITH collect(DISTINCT m1) + collect(DISTINCT m2) AS ms
+                RETURN [m IN ms | m.name + ' = ' + m.formula] AS metrics
+            }}
+            CALL (cols) {{
+                UNWIND cols AS x
+                MATCH (t:Table) WHERE (t)-[:HAS_COLUMN]->(x) OR (x)-[:JOINS_ON|FILTERS]->(t)
+                MATCH (t)-[:FEEDS*0..{MAX_DEPTH}]->(b:Dashboard)
+                RETURN collect(DISTINCT b.name) AS dashboards
+            }}
+            RETURN metrics, dashboards""",
+        id=col_id,
+    ).records[0]
+    return {"metrics": sorted(set(rec["metrics"])), "dashboards": rec["dashboards"]}
+
+
 def _column_facts(driver: Driver, col_id: str) -> str:
     rec = driver.execute_query(
         """
@@ -174,7 +205,7 @@ def _column_facts(driver: Driver, col_id: str) -> str:
         OPTIONAL MATCH (c)-[:REFERENCES]->(pk:Column)
         OPTIONAL MATCH (fk:Column)-[:REFERENCES]->(c)
         RETURN c, t.name AS table, t.kind AS kind,
-               collect(DISTINCT x.test_type) AS tests,
+               collect(DISTINCT x.test_type + CASE WHEN coalesce(x.detail, '') = '' THEN '' ELSE ' (' + x.detail + ')' END) AS tests,
                collect(DISTINCT pk.table + '.' + pk.name) AS refs,
                collect(DISTINCT fk.table + '.' + fk.name) AS referenced_by
         """,
@@ -233,6 +264,11 @@ def _column_facts(driver: Driver, col_id: str) -> str:
     lines.append(f"- Colonnes en aval : {', '.join(sorted(down['columns'])) or 'aucune'}")
     if down["used_in"]:
         lines.append(f"- Utilisée pour joindre/filtrer dans : {', '.join(sorted(down['used_in']))}")
+    kpi = _column_kpis(driver, col_id)
+    if kpi["metrics"]:
+        lines.append(f"- Métriques (KPI) touchées : {'; '.join(sorted(kpi['metrics']))}")
+    if kpi["dashboards"]:
+        lines.append(f"- Dashboards touchés : {', '.join(sorted(kpi['dashboards']))}")
     return "\n".join(lines)
 
 
@@ -243,9 +279,13 @@ def _table_facts(driver: Driver, table_id: str) -> str:
         OPTIONAL MATCH (up:Table)-[:FEEDS*1..{MAX_DEPTH}]->(t)
         WITH t, collect(DISTINCT up.name) AS upstream
         OPTIONAL MATCH (t)-[:FEEDS*1..{MAX_DEPTH}]->(down)
-        WITH t, upstream, collect(DISTINCT down.name) AS downstream
+        WITH t, upstream,
+             collect(DISTINCT CASE WHEN down:Table THEN down.name END) AS downstream,
+             collect(DISTINCT CASE WHEN down:Dashboard THEN down.name + coalesce(' (' + down.owner + ')', '') END)
+                 AS dashboards,
+             collect(DISTINCT CASE WHEN down:Metric THEN down.name + ' = ' + down.formula END) AS metrics
         OPTIONAL MATCH (t)-[:HAS_COLUMN]->(c:Column)
-        RETURN t, upstream, downstream,
+        RETURN t, upstream, downstream, dashboards, metrics,
                collect(c.name + ' (' + coalesce(c.data_type, '?')
                        + CASE WHEN c.is_primary_key THEN ', PK' ELSE '' END
                        + CASE WHEN c.pii THEN ', PII ' + c.pii_category ELSE '' END + ')') AS columns
@@ -259,10 +299,17 @@ def _table_facts(driver: Driver, table_id: str) -> str:
             lines.append(f"- {label} : {t[key]}")
     if t.get("tags"):
         lines.append(f"- Tags : {', '.join(t['tags'])}")
+    if t.get("grain"):
+        how = "clé primaire" if t.get("grain_source") == "primary_key" else "GROUP BY du SQL"
+        lines.append(f"- Grain : une ligne par {' + '.join(t['grain'])} ({how})")
     lines.append(
         f"- Construite à partir de (amont) : {', '.join(sorted(rec['upstream'])) or 'rien (donnée brute)'}"
     )
-    lines.append(f"- Utilisée par (aval, impact) : {', '.join(sorted(rec['downstream'])) or 'rien'}")
+    lines.append(f"- Utilisée par (aval, impact) : {', '.join(sorted(rec['downstream'])) or 'aucun modèle'}")
+    if rec["dashboards"]:
+        lines.append(f"- Dashboards en aval : {', '.join(sorted(rec['dashboards']))}")
+    if rec["metrics"]:
+        lines.append(f"- Métriques (KPI) en aval : {'; '.join(sorted(rec['metrics']))}")
     lines.append(f"- Colonnes : {', '.join(sorted(rec['columns']))}")
     return "\n".join(lines)
 
@@ -283,16 +330,15 @@ def retrieve(driver: Driver, llm: LLM, question: str, k: int = 3, vector_only: b
             ids=[h.id for h in hits],
         ).records
         by_id = {r["id"]: r["text"] for r in texts}
-        result.context = "\n\n".join(f"- {by_id[h.id]}" for h in hits if h.id in by_id)
+        result.blocks = [f"- {by_id[h.id]}" for h in hits if h.id in by_id]
         return result
 
     seeds = _name_hits(driver, question) + _vector_hits(driver, vector, k * 2)
     result.hits = _rerank_with_neighbors(driver, vector, seeds, k)
 
-    blocks = []
-    for h in result.hits:
-        blocks.append(_column_facts(driver, h.id) if h.label == "Column" else _table_facts(driver, h.id))
-    result.context = "\n\n".join(blocks)
+    result.blocks = [
+        _column_facts(driver, h.id) if h.label == "Column" else _table_facts(driver, h.id) for h in result.hits
+    ]
     return result
 
 
@@ -303,12 +349,52 @@ Règles :
 - Pour une question d'origine, donne le chemin complet et les transformations.
 - Pour une question d'impact, liste tout ce qui casse (colonnes en aval ET modèles qui joignent/filtrent).
 - Si le contexte ne permet pas de répondre, dis « Je ne sais pas d'après le graphe » : n'invente rien.
-- Ne donne jamais de valeurs de données personnelles, seulement les noms de colonnes."""
+  Le contexte ne décrit que ce que le projet dbt déclare : l'absence d'une information n'est pas une réponse.
+- Ne donne jamais de valeurs de données personnelles. Seule exception à la règle précédente : si on te demande
+  de telles valeurs (le nom d'un client, son e-mail…), dis que ce sont des données personnelles que tu ne
+  communiques pas, et cite les colonnes qui les contiennent (table finale d'abord, par exemple `customers.first_name`)."""
+
+
+# Variante pour le copilote web : lu par des personnes pas forcément techniques (managers, analystes).
+# Réponse simple d'abord, détails techniques ensuite, après un marqueur que l'interface replie.
+# (L'évaluation garde ANSWER_SYSTEM tel quel pour que les scores restent comparables.)
+DETAILS_MARKER = "### Details"
+ANSWER_SYSTEM_WEB = f"""You are Lineo, a company's data assistant. You talk to people who are not
+necessarily technical: managers, business analysts, project leads.
+Answer in the SAME language as the QUESTION (English question → English answer, French question → French answer).
+
+Your answer ALWAYS has two parts. Do not write any title, label or number before the first part:
+start directly with the answer.
+
+First part, for everyone:
+- 2 to 4 short sentences in everyday words. Give the conclusion first
+  (e.g. "Yes: 2 dashboards and 3 KPIs would show wrong numbers.").
+- No jargon. Say "table" rather than "model", "links" rather than "joins", "adds up" rather than
+  "aggregates", "comes from" rather than "upstream", "unique ID" rather than "primary key".
+- At most 3 exact names in `backticks`, the most important ones. Name dashboards and KPIs by their readable name.
+- If useful, end with one sentence starting with "To do:" (e.g. warn the dashboard owner).
+
+Then a line containing exactly "{DETAILS_MARKER}", followed by the technical details for the data team:
+short lists with exact names, full paths and transformations.
+
+Rules:
+- Use ONLY the facts in the CONTEXT (an extract of the data platform's lineage graph).
+- For an impact question, the technical part lists everything that breaks (downstream columns AND tables
+  that use it to link or filter).
+- If the context does not answer the question, simply say you don't know from the graph, with no technical
+  part: never invent. Missing information is not an answer.
+- Never give personal data values. If asked for such values (a customer's name, email…), say they are
+  personal data you do not share, and name the columns that hold them."""
 
 
 def answer(
-    driver: Driver, llm: LLM, question: str, k: int = 3, vector_only: bool = False
+    driver: Driver,
+    llm: LLM,
+    question: str,
+    k: int = 3,
+    vector_only: bool = False,
+    system: str = ANSWER_SYSTEM,
 ) -> tuple[str, Retrieval]:
     retrieval = retrieve(driver, llm, question, k=k, vector_only=vector_only)
-    text = llm.chat_text(ANSWER_SYSTEM, f"CONTEXTE :\n{retrieval.context}\n\nQUESTION : {question}")
+    text = llm.chat_text(system, f"CONTEXTE :\n{retrieval.context}\n\nQUESTION : {question}")
     return text, retrieval

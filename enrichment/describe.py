@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import os
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 
 from neo4j import Driver
 
 from enrichment.llm import LLM
 
 LANGUAGE = os.environ.get("DESCRIPTION_LANGUAGE", "French")
+WORKERS = int(os.environ.get("ENRICH_WORKERS", "8"))  # appels LLM en parallèle (tables d'un même niveau)
 MAX_SQL_CHARS = 4000
 
 COLUMN_TAGS = [
@@ -127,7 +129,8 @@ def _lineage_order(table_ids: list[str], feeds: list) -> list[str]:
     return ordered
 
 
-def _prompt(table, columns, g, ai_desc: dict[str, str], parents, children) -> str:
+def _indexes(g: dict) -> tuple[dict, dict, dict]:
+    """Flux, clés étrangères et tests par colonne : calculés UNE fois, pas à chaque table."""
     flows = defaultdict(list)
     for f in sorted(g["flows"], key=lambda f: f["src"]):
         flows[f["dst"]].append(f)
@@ -135,6 +138,27 @@ def _prompt(table, columns, g, ai_desc: dict[str, str], parents, children) -> st
     tests = defaultdict(list)
     for t in g["tests"]:
         tests[t["col"]].append(t["type"])
+    return flows, refs, tests
+
+
+def _lineage_layers(table_ids: list[str], feeds: list) -> list[list[str]]:
+    """Niveaux de lignée : une table est un niveau après la plus profonde de ses sources.
+    Les tables d'un même niveau ne dépendent pas les unes des autres : on peut les décrire en parallèle."""
+    order = _lineage_order(table_ids, feeds)
+    parents = defaultdict(set)
+    for f in feeds:
+        parents[f["child"]].add(f["parent"])
+    depth: dict[str, int] = {}
+    for tid in order:  # ordre topologique : les sources ont déjà leur niveau
+        depth[tid] = 1 + max((depth[p] for p in parents[tid] if p in depth), default=-1)
+    layers: list[list[str]] = [[] for _ in range(max(depth.values(), default=-1) + 1)]
+    for tid in order:
+        layers[depth[tid]].append(tid)
+    return layers
+
+
+def _prompt(table, columns, g, ai_desc: dict[str, str], parents, children, idx=None) -> str:
+    flows, refs, tests = idx or _indexes(g)
 
     lines = [
         f"TABLE: {table['name']}  (dbt {table['kind']}, materialized as {table['materialized']})",
@@ -186,9 +210,12 @@ def describe_all(driver: Driver, llm: LLM, verbose: bool = True) -> dict[str, in
     ai_desc: dict[str, str] = {}  # id colonne -> description (humaine sinon IA), pour les tables suivantes
     stats = {"tables": 0, "columns": 0, "pii": 0, "missing": 0}
 
-    for tid in _lineage_order(list(tables), g["feeds"]):
+    idx = _indexes(g)
+
+    def ask(tid: str) -> tuple[str, dict, dict]:
+        """Appel LLM pour une table (+ relance si des colonnes manquent). Rien n'est écrit ici."""
         table, columns = tables[tid], cols_by_table[tid]
-        prompt = _prompt(table, columns, g, ai_desc, parents[tid], children[tid])
+        prompt = _prompt(table, columns, g, ai_desc, parents[tid], children[tid], idx)
         result = llm.chat_json(SYSTEM, prompt, SCHEMA, schema_name="table_catalog")
         by_name = {c["name"].lower(): c for c in result["columns"]}
 
@@ -214,43 +241,57 @@ def describe_all(driver: Driver, llm: LLM, verbose: bool = True) -> dict[str, in
                     f"  {table['name']:15} relance pour {len(forgotten)} colonne(s) oubliée(s) : "
                     + ", ".join(forgotten)
                 )
-        rows = []
-        for c in columns:
-            r = by_name.get(c["name"])
-            if r is None:
-                stats["missing"] += 1
-                continue
-            tags = sorted(set(r["tags"]) | ({"pii"} if r["pii"] else set()))
-            rows.append(
-                {
-                    "id": c["id"],
-                    "description": r["description"],
-                    "tags": tags,
-                    "pii": r["pii"],
-                    "pii_category": r["pii_category"],
-                }
-            )
-            ai_desc[c["id"]] = c["description"] or r["description"]
-            stats["pii"] += int(r["pii"])
+        return tid, result, by_name
 
-        driver.execute_query(
-            """MATCH (t:Table {id: $id})
-               SET t.ai_description = $description, t.tags = $tags""",
-            id=tid,
-            description=result["table_description"],
-            tags=result["table_tags"],
-        )
-        driver.execute_query(
-            """UNWIND $rows AS row
-               MATCH (c:Column {id: row.id})
-               SET c.ai_description = row.description, c.tags = row.tags,
-                   c.pii = row.pii, c.pii_category = row.pii_category""",
-            rows=rows,
-        )
-        stats["tables"] += 1
-        stats["columns"] += len(rows)
-        if verbose:
-            print(f"  {table['name']:15} {len(rows):2} colonnes décrites  tags={result['table_tags']}")
+    layers = _lineage_layers(list(tables), g["feeds"])
+    done_tables = 0
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        for layer in layers:
+            # Les sources sont déjà décrites (niveaux précédents) : les prompts sont les mêmes
+            # qu'en séquentiel, donc le cache reste valable.
+            for tid, result, by_name in pool.map(ask, layer):
+                table, columns = tables[tid], cols_by_table[tid]
+                rows = []
+                for c in columns:
+                    r = by_name.get(c["name"])
+                    if r is None:
+                        stats["missing"] += 1
+                        continue
+                    tags = sorted(set(r["tags"]) | ({"pii"} if r["pii"] else set()))
+                    rows.append(
+                        {
+                            "id": c["id"],
+                            "description": r["description"],
+                            "tags": tags,
+                            "pii": r["pii"],
+                            "pii_category": r["pii_category"],
+                        }
+                    )
+                    ai_desc[c["id"]] = c["description"] or r["description"]
+                    stats["pii"] += int(r["pii"])
+
+                driver.execute_query(
+                    """MATCH (t:Table {id: $id})
+                       SET t.ai_description = $description, t.tags = $tags""",
+                    id=tid,
+                    description=result["table_description"],
+                    tags=result["table_tags"],
+                )
+                driver.execute_query(
+                    """UNWIND $rows AS row
+                       MATCH (c:Column {id: row.id})
+                       SET c.ai_description = row.description, c.tags = row.tags,
+                           c.pii = row.pii, c.pii_category = row.pii_category""",
+                    rows=rows,
+                )
+                stats["tables"] += 1
+                stats["columns"] += len(rows)
+                if verbose:
+                    print(f"  {table['name']:15} {len(rows):2} colonnes décrites  tags={result['table_tags']}")
+            done_tables += len(layer)
+            llm.save_cache()  # sauvegarde à chaque niveau : un arrêt ne fait pas perdre ce qui est payé
+            if verbose:
+                print(f"  — niveau terminé : {done_tables}/{len(tables)} tables · {llm.usage}", flush=True)
 
     llm.save_cache()
     return stats

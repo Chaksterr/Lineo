@@ -11,15 +11,16 @@ import pytest
 from mcp_server import tools
 
 
-def _neo4j_ok() -> bool:
-    try:
-        tools.driver()
-        return True
-    except Exception:
-        return False
+from conftest import DEMO_DB, DEMO_SKIP_REASON, demo_graph_loaded
+
+_neo4j_ok = demo_graph_loaded  # ces tests vérifient des faits de la démo : ignorés sur un autre projet
+pytestmark = pytest.mark.skipif(not demo_graph_loaded(), reason=DEMO_SKIP_REASON)
 
 
-pytestmark = pytest.mark.skipif(not _neo4j_ok(), reason="Neo4j indisponible")
+@pytest.fixture(autouse=True)
+def _demo_warehouse(monkeypatch):
+    """run_sql n'a pas de base par défaut : les tests pointent sur l'entrepôt DuckDB de la démo."""
+    monkeypatch.setenv("DUCKDB_PATH", str(DEMO_DB))
 
 
 
@@ -91,6 +92,29 @@ def test_nom_ambigu():
 def test_run_sql_utilise_les_pii_du_graphe():
     with pytest.raises(Exception, match="PII"):
         tools.run_sql("select last_name from stg_customers")
+
+
+def _has_metrics() -> bool:
+    return bool(tools.driver().execute_query("MATCH (m:Metric) RETURN count(m) AS n").records[0]["n"])
+
+
+@pytest.mark.skipif(not (_neo4j_ok() and _has_metrics()), reason="pas de métriques dans le graphe (lineo_extras.yml)")
+def test_metriques():
+    """« Comment est calculé le panier moyen ? » : formule + ce qu'elle lit, jusqu'aux colonnes."""
+    r = tools.explain_column("Panier moyen")  # le libellé marche aussi
+    assert r["type"] == "metric" and r["formula"] == "chiffre_affaires / nombre_commandes"
+    assert r["columns"] == ["orders.amount", "orders.order_id"]
+    assert tools.impact_analysis("chiffre_affaires")["broken_metrics"] == ["panier_moyen"]
+
+
+@pytest.mark.skipif(not (_neo4j_ok() and _has_metrics()), reason="pas de métriques dans le graphe (lineo_extras.yml)")
+def test_impact_jusquaux_kpi_et_dashboards():
+    """La colonne ne sert qu'à joindre, mais casse orders, donc ses métriques et son dashboard."""
+    r = tools.impact_analysis("stg_payments.order_id")
+    assert r["broken_metrics"] == ["chiffre_affaires", "nombre_commandes", "panier_moyen"]
+    assert r["broken_dashboards"] == ["Fidélité clients", "Ventes mensuelles"]
+    t = tools.impact_analysis("customers")
+    assert [d["name"] for d in t["broken_dashboards"]] == ["Fidélité clients"]
 
 
 # --- serveur MCP (protocole, en mémoire) -------------------------------------------

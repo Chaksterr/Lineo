@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -49,11 +50,13 @@ class LLM:
             azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
             api_key=os.environ["AZURE_OPENAI_API_KEY"],
             api_version=os.environ.get("AZURE_OPENAI_API_VERSION", "2024-10-21"),
+            max_retries=8,  # gros projet : Azure limite le débit (429), le client attend puis relance
         )
         self.chat_model = os.environ["AZURE_OPENAI_CHAT_DEPLOYMENT"]
         self.embed_model = os.environ["AZURE_OPENAI_EMBEDDING_DEPLOYMENT"]
         self.dimensions = int(os.environ.get("EMBEDDING_DIMENSIONS", "512"))
         self.usage = Usage()
+        self._lock = threading.Lock()  # appels en parallèle (enrichissement d'un gros projet)
         self._cache: dict[str, object] = (
             json.loads(CACHE_FILE.read_text(encoding="utf-8")) if CACHE_FILE.exists() else {}
         )
@@ -64,8 +67,12 @@ class LLM:
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     def save_cache(self) -> None:
+        with self._lock:
+            data = json.dumps(self._cache, ensure_ascii=False)
         CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        CACHE_FILE.write_text(json.dumps(self._cache, ensure_ascii=False), encoding="utf-8")
+        tmp = CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(data, encoding="utf-8")
+        tmp.replace(CACHE_FILE)  # jamais de cache à moitié écrit si on arrête au mauvais moment
 
     # --- chat → JSON -------------------------------------------------------
     def chat_json(self, system: str, user: str, schema: dict, schema_name: str = "result") -> dict:
@@ -84,12 +91,13 @@ class LLM:
             },
             temperature=0,  # réponses stables et reproductibles
         )
-        self.usage.calls += 1
-        if response.usage:
-            self.usage.prompt_tokens += response.usage.prompt_tokens
-            self.usage.completion_tokens += response.usage.completion_tokens
         result = json.loads(response.choices[0].message.content or "{}")
-        self._cache[key] = result
+        with self._lock:
+            self.usage.calls += 1
+            if response.usage:
+                self.usage.prompt_tokens += response.usage.prompt_tokens
+                self.usage.completion_tokens += response.usage.completion_tokens
+            self._cache[key] = result
         return result
 
     # --- chat → texte libre ------------------------------------------------

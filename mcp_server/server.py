@@ -2,7 +2,7 @@
 (Claude Desktop, Claude Code, Cursor, n8n, notre futur agent…).
 
 Lancer :
-    uv run python -m mcp_server.server        # transport stdio (Claude Desktop / Claude Code)
+    uv run python -m mcp_server.server        # transport stdio (tout client MCP : OpenCode, Cursor, VS Code, Codex, Claude…)
 
 Couche FINE : aucune logique métier ici, seulement
 - le nom et la DESCRIPTION de chaque outil (c'est ce que le LLM lit pour choisir l'outil),
@@ -93,8 +93,8 @@ def get_lineage(
 
 @server.tool(**TOOL)
 def impact_analysis(name: NodeName) -> dict[str, Any]:
-    """Ce qui casse si on supprime ou modifie une table ou une colonne : modèles cassés, dashboards,
-    colonnes en aval, modèles qui l'utilisent pour JOINDRE ou FILTRER (même si elle n'apparaît pas
+    """Ce qui casse si on supprime ou modifie une table, une colonne ou une métrique : modèles cassés,
+    dashboards, métriques (KPI), colonnes en aval, modèles qui l'utilisent pour JOINDRE ou FILTRER (même si elle n'apparaît pas
     dans leur résultat), tests qui échoueraient, clés étrangères. Répond à « qu'est-ce qui casse si… »."""
     return _call(tools.impact_analysis, name)
 
@@ -103,7 +103,8 @@ def impact_analysis(name: NodeName) -> dict[str, Any]:
 def explain_column(name: NodeName) -> dict[str, Any]:
     """Fiche complète d'une colonne (ou d'une table) : description humaine et IA, type, tags,
     PII, clé primaire/étrangère, tests, origine, avertissement si la documentation est obsolète.
-    Répond à « que veut dire X ? », « à quoi sert X ? »."""
+    Accepte aussi une métrique dbt (KPI) : formule, tables et colonnes lues.
+    Répond à « que veut dire X ? », « à quoi sert X ? », « comment est calculé tel indicateur ? »."""
     return _call(tools.explain_column, name)
 
 
