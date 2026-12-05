@@ -18,8 +18,6 @@ Lineo turns a dbt project into a lineage graph, then answers questions about you
   <sub><i>What breaks if I drop <code>stg_payments.order_id</code>?</i> A short answer, the technical details, and a diagram of everything that breaks.</sub>
 </p>
 
-**[Why](#why-lineo)** · **[What it does](#what-it-does)** · **[How it works](#how-it-works)** · **[Results](#results)** · **[Security](#security-and-privacy)** · **[Development](#development)** · **[Quickstart](#quickstart)**
-
 ## Why Lineo
 
 <p align="center">
